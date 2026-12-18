@@ -14,14 +14,14 @@ group = "app.template"
 
 patches {
     // TODO: Update this section with your project details.
-    about {
-        name = "UserXYZ Patches"
-        description = "Patches for apps I like"
-        source = "git@github.com:UserXYZ/morphe-patches.git"
-        author = "Awesome dev"
+   about {
+        name = "My Custom Patches"
+        description = "Personal Morphe patches including universal password gate"
+        source = "git@github.com:arunchoudhary04/my-appgate-patches"
+        author = "arunchoudhary04"
         contact = "na"
-        website = "na"
-        license = "GPLv3"
+        website = "https://github.com/arunchoudhary04/my-appgate-patches"
+        license = "GNU General Public License v3.0"
     }
 }
 
