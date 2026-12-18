@@ -11,3 +11,4 @@
 -keep class !kotlin.**,!kotlinx.**,** {
     *;
 }
+-keep class app.template.extension.gate.** { *; }
