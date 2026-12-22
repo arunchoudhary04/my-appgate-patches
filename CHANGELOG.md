@@ -1,3 +1,9 @@
+## [1.0.0-dev.3](https://github.com/arunchoudhary04/my-appgate-patches/compare/v1.0.0-dev.2...v1.0.0-dev.3) (2026-12-22)
+
+### 🐛 Bug Fixes
+
+* re-attach password dialog across splash-to-main transitions ([f634ad3](https://github.com/arunchoudhary04/my-appgate-patches/commit/f634ad3c41acf9ca1041c37d8c34afd01fe00c01))
+
 ## [1.0.0-dev.2](https://github.com/arunchoudhary04/my-appgate-patches/compare/v1.0.0-dev.1...v1.0.0-dev.2) (2026-12-22)
 
 ### ✨ New Features
