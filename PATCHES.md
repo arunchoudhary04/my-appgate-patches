@@ -1,6 +1,6 @@
 # Patches
 
-> Generated from `patches-list.json` — **v1.0.0-dev.1** (`dev`) · **2 patches** across **1 app** · back to [README](README.md)
+> Generated from `patches-list.json` — **v1.0.0-dev.2** (`dev`) · **2 patches** across **1 app** · back to [README](README.md)
 
 ---
 
@@ -18,4 +18,4 @@
 
 | Patch | Details |
 |---|---|
-| **Password gate** | Requires a password on first launch before the app can be used.<br><sub>Options: Lock password (or 64-char SHA-256 hash)</sub> |
+| **Password gate** | Remote Google Apps Script password lock with per-device UUID tracking and offline grace timer.<br><sub>Options: Apps Script Web App URL, API Secret</sub> |
