@@ -11,51 +11,65 @@ import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import org.w3c.dom.Element
-import java.security.MessageDigest
 
 private const val EXTENSION_CLASS = "Lapp/template/extension/gate/AppGate;"
-private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
-private fun sha256Hex(text: String): String {
-    val digits = "0123456789abcdef"
-    val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-    val sb = StringBuilder(bytes.size * 2)
-    for (b in bytes) {
-        val v = b.toInt() and 0xff
-        sb.append(digits[v ushr 4])
-        sb.append(digits[v and 0x0f])
-    }
-    return sb.toString()
-}
+private fun escapeSmali(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 
 @Suppress("unused")
 val passwordGatePatch = patch(
     name = "Password gate",
-    description = "Requires a password on first launch before the app can be used.",
+    description = "Remote Google Apps Script password lock with per-device UUID tracking and offline grace timer.",
     default = false,
 ) {
     extendWith("extensions/extension.mpe")
 
-    val password by stringOption(
-        key = "password",
+    val webAppUrl by stringOption(
+        key = "webAppUrl",
         default = "",
-        title = "Lock password (or 64-char SHA-256 hash)",
-        description = "Enter a plain password (hashed to SHA-256 automatically during patching) or paste a 64-character SHA-256 hex hash.",
+        title = "Apps Script Web App URL",
+        description = "Your deployed Google Apps Script URL ending in /exec.",
+        required = true,
+    )
+
+    val apiSecret by stringOption(
+        key = "apiSecret",
+        default = "",
+        title = "API Secret",
+        description = "Must match API_Secret in the Settings tab of your Google Sheet.",
         required = true,
     )
 
     execute {
-        val rawInput = password?.trim()
+        val cleanUrl = webAppUrl?.trim()
+            ?.takeIf { it.startsWith("https://") }
+            ?: throw PatchException("Invalid or empty Apps Script Web App URL. Open Password gate options and paste your https://.../exec URL.")
+
+        val cleanSecret = apiSecret?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: throw PatchException("Password option cannot be empty. Open patch options and set a password.")
+            ?: throw PatchException("API Secret cannot be empty. Open Password gate options and enter your API_Secret.")
 
-        val targetHash = if (SHA256_HEX_REGEX.matches(rawInput)) {
-            rawInput.lowercase()
-        } else {
-            sha256Hex(rawInput)
-        }
+        // 1. Bake URL and secret into AppGate's static getter stubs
+        val gateClass = mutableClassDefBy(EXTENSION_CLASS)
 
-        // 1. Read the app's custom Application class from AndroidManifest.xml
+        gateClass.methods.first { it.name == "getApiUrl" }.addInstructions(
+            0,
+            """
+                const-string v0, "${escapeSmali(cleanUrl)}"
+                return-object v0
+            """.trimIndent(),
+        )
+
+        gateClass.methods.first { it.name == "getApiSecret" }.addInstructions(
+            0,
+            """
+                const-string v0, "${escapeSmali(cleanSecret)}"
+                return-object v0
+            """.trimIndent(),
+        )
+
+        // 2. Find the APK's custom Application class from AndroidManifest.xml
         var appClassName: String? = null
         document("AndroidManifest.xml").use { doc ->
             val manifest = doc.documentElement
@@ -77,7 +91,7 @@ val passwordGatePatch = patch(
             ?.let { "L${it.replace('.', '/')};" }
             ?: throw PatchException("This APK does not declare a custom android:name Application class.")
 
-        // 2. Walk up the class hierarchy until we find the concrete onCreate()V implementation
+        // 3. Walk up the hierarchy until we find the concrete onCreate()V method
         var currentType: String? = startDescriptor
         var hookClassType: String? = null
         while (
@@ -102,7 +116,7 @@ val passwordGatePatch = patch(
         val resolvedType = hookClassType
             ?: throw PatchException("Could not find Application.onCreate() starting from $startDescriptor.")
 
-        // 3. Inject AppGate.install(this, targetHash) right after super.onCreate()
+        // 4. Inject AppGate.install(this) immediately after super.onCreate()
         val onCreateMethod = mutableClassDefBy(resolvedType).methods.first { method ->
             method.name == "onCreate" &&
                 method.parameterTypes.isEmpty() &&
@@ -113,17 +127,14 @@ val passwordGatePatch = patch(
             ?: throw PatchException("$resolvedType->onCreate()V has no bytecode body.")
 
         val superOnCreateIndex = instructions.indexOfFirst { insn ->
-            insn.opcode == Opcode.INVOKE_SUPER &&
+            (insn.opcode == Opcode.INVOKE_SUPER || insn.opcode == Opcode.INVOKE_SUPER_RANGE) &&
                 ((insn as? ReferenceInstruction)?.reference as? MethodReference)?.name == "onCreate"
         }
         val insertIndex = if (superOnCreateIndex >= 0) superOnCreateIndex + 1 else 0
 
         onCreateMethod.addInstructions(
             insertIndex,
-            """
-                const-string t0, "$targetHash"
-                invoke-static { p0, t0 }, $EXTENSION_CLASS->install(Landroid/app/Application;Ljava/lang/String;)V
-            """.trimIndent(),
+            "invoke-static { p0 }, $EXTENSION_CLASS->install(Landroid/app/Application;)V",
         )
     }
 }
