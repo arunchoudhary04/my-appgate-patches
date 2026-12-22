@@ -36,14 +36,22 @@ public final class AppGate {
     private static final String KEY_GRACE_HOURS = "grace_hours";
 
     private static final int DEFAULT_GRACE_HOURS = 24;
-    private static final long CHECK_COOLDOWN_MS = 5 * 60 * 1000L; // 5 min between background checks
+    private static final long CHECK_COOLDOWN_MS = 5 * 60 * 1000L;
     private static final long MAX_BACKWARD_CLOCK_SKEW_MS = 60 * 60 * 1000L;
+
+    private static final int DIALOG_NONE = 0;
+    private static final int DIALOG_PASSWORD = 1;
+    private static final int DIALOG_OFFLINE = 2;
+    private static final int DIALOG_REVOKED = 3;
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static volatile WeakReference<Activity> currentActivityRef = new WeakReference<>(null);
+    private static volatile WeakReference<Activity> dialogOwnerRef = new WeakReference<>(null);
     private static volatile boolean checkInFlight = false;
     private static volatile long lastCheckAttemptMs = 0L;
+    private static volatile String revokedMessage = null;
     private static AlertDialog activeDialog = null;
+    private static int activeDialogType = DIALOG_NONE;
 
     // Patched at build time by PasswordGatePatch.kt
     public static String getApiUrl() {
@@ -82,9 +90,19 @@ public final class AppGate {
 
             @Override
             public void onActivityDestroyed(Activity activity) {
-                Activity cur = currentActivityRef.get();
-                if (cur == activity) {
+                // Only dismiss if the destroyed activity actually owns the active dialog
+                if (dialogOwnerRef.get() == activity) {
                     dismissActiveDialog();
+                    final Context appCtx = activity.getApplicationContext();
+                    MAIN_HANDLER.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            Activity host = currentActivityRef.get();
+                            if (!isActivityDead(host) && (!isUnlocked(appCtx) || revokedMessage != null)) {
+                                handleActivityReady(host);
+                            }
+                        }
+                    }, 100L);
                 }
             }
 
@@ -98,6 +116,10 @@ public final class AppGate {
 
     private static void handleActivityReady(Activity activity) {
         if (isActivityDead(activity)) {
+            return;
+        }
+        if (revokedMessage != null) {
+            showRevokedDialog(activity, revokedMessage);
             return;
         }
         if (!isUnlocked(activity)) {
@@ -148,17 +170,20 @@ public final class AppGate {
                         }
 
                         if (resp.isUnlocked()) {
+                            revokedMessage = null;
                             markUnlocked(appCtx);
                             dismissActiveDialog();
                         } else if (resp.isRevoked()) {
+                            String msg = resp.message.isEmpty()
+                                    ? "Access to this app has been revoked remotely."
+                                    : resp.message;
+                            revokedMessage = msg;
                             clearUnlocked(appCtx);
                             if (!isActivityDead(host)) {
-                                String msg = resp.message.isEmpty()
-                                        ? "Access to this app has been revoked remotely."
-                                        : resp.message;
                                 showRevokedDialog(host, msg);
                             }
                         } else {
+                            revokedMessage = null;
                             clearUnlocked(appCtx);
                             if (!isActivityDead(host)) {
                                 String msg = resp.message.isEmpty()
@@ -173,13 +198,14 @@ public final class AppGate {
         }, "AppGate-Check").start();
     }
 
-    private static void showPasswordDialog(final Activity activity, String message) {
+    private static void showPasswordDialog(final Activity activity, final String message) {
         if (isActivityDead(activity)) {
             return;
         }
-        if (activeDialog != null && activeDialog.isShowing()) {
+        if (isDialogShowingFor(activity, DIALOG_PASSWORD)) {
             return;
         }
+        dismissActiveDialog();
 
         final EditText input = new EditText(activity);
         input.setHint("Enter password");
@@ -213,18 +239,14 @@ public final class AppGate {
         });
 
         final AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface d) {
-                if (activeDialog == dialog) {
-                    activeDialog = null;
-                }
-            }
-        });
+        attachGuardDismissListener(dialog, activity.getApplicationContext());
 
         try {
             activeDialog = dialog;
+            activeDialogType = DIALOG_PASSWORD;
+            dialogOwnerRef = new WeakReference<>(activity);
             dialog.show();
+
             final Button unlockBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
             if (unlockBtn != null) {
                 unlockBtn.setOnClickListener(new View.OnClickListener() {
@@ -260,15 +282,16 @@ public final class AppGate {
                                             saveGraceHours(appCtx, resp.graceHours);
                                         }
                                         if (resp.isUnlocked()) {
+                                            revokedMessage = null;
                                             markUnlocked(appCtx);
                                             lastCheckAttemptMs = System.currentTimeMillis();
-                                            dialog.dismiss();
+                                            dismissActiveDialog();
                                         } else if (resp.isRevoked()) {
-                                            clearUnlocked(appCtx);
-                                            dialog.dismiss();
                                             String msg = resp.message.isEmpty()
                                                     ? "Access to this app has been revoked."
                                                     : resp.message;
+                                            revokedMessage = msg;
+                                            clearUnlocked(appCtx);
                                             showRevokedDialog(activity, msg);
                                         } else {
                                             unlockBtn.setEnabled(true);
@@ -284,12 +307,15 @@ public final class AppGate {
                 });
             }
         } catch (Throwable t) {
-            activeDialog = null;
+            clearDialogRefs();
         }
     }
 
     private static void showOfflineExpiredDialog(final Activity activity, String message) {
         if (isActivityDead(activity)) {
+            return;
+        }
+        if (isDialogShowingFor(activity, DIALOG_OFFLINE)) {
             return;
         }
         dismissActiveDialog();
@@ -308,18 +334,14 @@ public final class AppGate {
         });
 
         final AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface d) {
-                if (activeDialog == dialog) {
-                    activeDialog = null;
-                }
-            }
-        });
+        attachGuardDismissListener(dialog, activity.getApplicationContext());
 
         try {
             activeDialog = dialog;
+            activeDialogType = DIALOG_OFFLINE;
+            dialogOwnerRef = new WeakReference<>(activity);
             dialog.show();
+
             final Button retryBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
             if (retryBtn != null) {
                 retryBtn.setOnClickListener(new View.OnClickListener() {
@@ -341,12 +363,15 @@ public final class AppGate {
                 });
             }
         } catch (Throwable t) {
-            activeDialog = null;
+            clearDialogRefs();
         }
     }
 
     private static void showRevokedDialog(final Activity activity, String message) {
         if (isActivityDead(activity)) {
+            return;
+        }
+        if (isDialogShowingFor(activity, DIALOG_REVOKED)) {
             return;
         }
         dismissActiveDialog();
@@ -364,21 +389,52 @@ public final class AppGate {
         });
 
         final AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface d) {
-                if (activeDialog == dialog) {
-                    activeDialog = null;
-                }
-            }
-        });
+        attachGuardDismissListener(dialog, activity.getApplicationContext());
 
         try {
             activeDialog = dialog;
+            activeDialogType = DIALOG_REVOKED;
+            dialogOwnerRef = new WeakReference<>(activity);
             dialog.show();
         } catch (Throwable t) {
-            activeDialog = null;
+            clearDialogRefs();
         }
+    }
+
+    private static boolean isDialogShowingFor(Activity activity, int type) {
+        return activeDialog != null
+                && activeDialog.isShowing()
+                && activeDialogType == type
+                && dialogOwnerRef.get() == activity;
+    }
+
+    private static void attachGuardDismissListener(final AlertDialog dialog, final Context appCtx) {
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                // Only runs when dismissed externally (not via dismissActiveDialog)
+                if (activeDialog == dialog) {
+                    clearDialogRefs();
+                    if (!isUnlocked(appCtx) || revokedMessage != null || !isWithinOfflineGrace(appCtx)) {
+                        MAIN_HANDLER.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                Activity host = currentActivityRef.get();
+                                if (!isActivityDead(host)) {
+                                    handleActivityReady(host);
+                                }
+                            }
+                        }, 150L);
+                    }
+                }
+            }
+        });
+    }
+
+    private static void clearDialogRefs() {
+        activeDialog = null;
+        activeDialogType = DIALOG_NONE;
+        dialogOwnerRef = new WeakReference<>(null);
     }
 
     private static ServerResponse sendRequest(Context ctx, String action, String password) {
@@ -407,7 +463,6 @@ public final class AppGate {
 
             byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
 
-            // Apps Script returns a 302 redirect after executing doPost(); handle manually for Android reliability
             postConn = (HttpURLConnection) new URL(apiUrl).openConnection();
             postConn.setRequestMethod("POST");
             postConn.setConnectTimeout(15000);
@@ -546,14 +601,15 @@ public final class AppGate {
     }
 
     private static void dismissActiveDialog() {
-        if (activeDialog != null) {
+        AlertDialog d = activeDialog;
+        clearDialogRefs();
+        if (d != null) {
             try {
-                if (activeDialog.isShowing()) {
-                    activeDialog.dismiss();
+                if (d.isShowing()) {
+                    d.dismiss();
                 }
             } catch (Throwable ignored) {
             }
-            activeDialog = null;
         }
     }
 
